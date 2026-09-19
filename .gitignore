@@ -1,0 +1,5 @@
+build/
+profile/
+.DS_Store
+*.sublime-workspace
+*.age
