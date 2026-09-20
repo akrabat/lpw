@@ -27,6 +27,35 @@ password where Touch ID is unavailable, before it releases the password to any
 process. A process that has not authenticated cannot read the item at all, not
 even by shelling out to `/usr/bin/security`.
 
+## Bash completion
+
+`completions/lpw.bash` completes the subcommands, and completes item names for
+`read`, `view` and `del` by calling `lpw list`. That reads the name index, so it
+does not ask for Touch ID. Names are not offered for `add`, where the name is
+usually a new one.
+
+`make install` copies the file to
+`$XDG_DATA_HOME/bash-completion/completions/lpw`, defaulting to
+`~/.local/share`. Install it on its own with `make install-completion`, or
+somewhere else with `make install-completion COMPLETION_DIR=...`.
+
+bash-completion 2 reads that directory on demand, so there is nothing more to
+do. Version 1, which is what Homebrew's `bash-completion` formula still is,
+does not know about it and needs a loop in `~/.bashrc`:
+
+```sh
+if [ -z "$BASH_COMPLETION_VERSINFO" ]; then
+    for completion in "${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion/completions"/*; do
+        [ -f "$completion" ] && source "$completion"
+    done
+fi
+```
+
+`BASH_COMPLETION_VERSINFO` is set by version 2 and not by version 1, so that
+loop does nothing once you move to `bash-completion@2`. Without
+bash-completion at all, source `completions/lpw.bash` from `~/.bashrc`
+directly.
+
 ## Backup
 
 Keychain items cannot be copied off this Mac. They are bound to the Secure
@@ -115,7 +144,8 @@ Once done, you do not need to keep the Xcode project.
 
 ```sh
 make                 # builds and signs build/lpw.app
-make install         # copies to ~/Applications, links ~/bin/lpw
+make install         # copies to ~/Applications, links ~/bin/lpw, installs
+                     # the bash completion
 ```
 
 ### Rebuilding later
@@ -132,8 +162,17 @@ team wildcard is managed team-wide, so building any project on the same team
 refreshes it and a plain `make fetch-profile` will pick it up.
 
 Developer ID signing is timestamped, which needs network access. Build offline
-with `make TIMESTAMP=`. `make IDENTITY="..."` overrides the identity if you ever
-need to sign with something other than what the profile implies.
+with `make TIMESTAMP=`.
+
+`make` picks the certificate from the profile, signing a Developer ID profile
+with Developer ID Application and a development profile with Apple Development.
+Set `IDENTITY` when the short name matches more than one certificate, such as
+when you hold an Apple Development certificate for two teams. Set it to the
+full common name or a SHA-1 from `security find-identity -v -p codesigning`:
+
+```sh
+make IDENTITY="Apple Development: Your Name (TEAMID)"
+```
 
 Switching between the two kinds of profile keeps your stored passwords. Access
 is keyed on the team identifier and bundle identifier, so any certificate from
@@ -186,4 +225,5 @@ the `.lpw-index` item forces a clean rebuild.
   asks before deleting, whenever it is talking to a terminal. Both skip the
   question when stdin is redirected.
 * `make install` puts the bundle in `~/Applications` and links `~/bin/lpw` to
-  the executable inside it. Override `PREFIX` and `LINK_DIR` to change either.
+  the executable inside it. Override `PREFIX` and `LINK_DIR` to change either,
+  and `COMPLETION_DIR` for where the bash completion goes.

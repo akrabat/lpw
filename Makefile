@@ -17,6 +17,13 @@ IDENTITY ?=
 # Only used for Developer ID signing, and it needs network access. Clear it
 # with `make TIMESTAMP=` to build offline.
 TIMESTAMP ?= --timestamp
+
+# Where bash-completion 2 looks for per-user completions. Set it to something
+# else, such as $(shell brew --prefix)/etc/bash_completion.d, to install
+# elsewhere. Version 1 does not read this directory and needs a line in
+# ~/.bashrc to source it.
+COMPLETION_DIR ?= $(or $(XDG_DATA_HOME),$(HOME)/.local/share)/bash-completion/completions
+
 # Copy a profile from somewhere else with
 # `make fetch-profile PROFILE_SRC=~/Downloads/lpw.provisionprofile`.
 PROFILE_SRC ?=
@@ -29,7 +36,7 @@ BUILD := build
 APP := $(BUILD)/lpw.app
 EXEC := $(APP)/Contents/MacOS/lpw
 
-.PHONY: all install uninstall fetch-profile profile-info clean
+.PHONY: all install install-completion uninstall fetch-profile profile-info clean
 
 all: $(APP)
 
@@ -147,15 +154,21 @@ profile-info:
 		echo "(no device list) Developer ID profile, signs with \"Developer ID Application\""; \
 	fi
 
-install: $(APP)
+install: $(APP) install-completion
 	@mkdir -p $(PREFIX)
 	rm -rf $(PREFIX)/lpw.app
 	cp -R $(APP) $(PREFIX)/lpw.app
 	ln -sf $(PREFIX)/lpw.app/Contents/MacOS/lpw $(LINK_DIR)/lpw
 	@echo "installed $(PREFIX)/lpw.app, linked $(LINK_DIR)/lpw"
 
+install-completion:
+	@mkdir -p $(COMPLETION_DIR)
+	cp completions/lpw.bash $(COMPLETION_DIR)/lpw
+	@echo "installed $(COMPLETION_DIR)/lpw"
+
 uninstall:
 	rm -f $(LINK_DIR)/lpw
+	rm -f $(COMPLETION_DIR)/lpw
 	rm -rf $(PREFIX)/lpw.app
 
 clean:
