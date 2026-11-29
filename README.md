@@ -3,14 +3,14 @@
 Store and read passwords in the macOS keychain, enforced with Touch ID.
 
 ```
-lpw add <item name>    Prompt for a password and store it
-lpw read <item name>   Print the stored password
-lpw view <item name>   Show the item's details
-lpw del <item name>    Delete the stored password
-lpw list               List the stored item names
-lpw export             Write every password to stdout, for backup
-lpw import [-f]        Read an export from stdin, -f replaces existing items
-lpw version            Print the version, also as `lpw --version`
+lpw add <item name>                  Prompt for a password and store it
+lpw read [-s sep] <item name>...     Print the stored passwords
+lpw view <item name>                 Show the item's details
+lpw del <item name>                  Delete the stored password
+lpw list                             List the stored item names
+lpw export                           Write every password to stdout, for backup
+lpw import [-f]                      Read an export from stdin, -f replaces existing items
+lpw version                          Print the version, also as `lpw --version`
 ```
 
 Exit codes: 0 ok, 1 error, 2 no such item, 3 cancelled, 64 usage.
@@ -19,6 +19,22 @@ Exit codes: 0 ok, 1 error, 2 no such item, 3 cancelled, 64 usage.
 is a terminal, so `lpw read db > secret` and `PASS="$(lpw read db)"` both give
 you exactly what was stored, but `lpw read db` will append a newline so that
 it's easier to use in the terminal.
+
+### Reading several passwords at once
+
+Given several names, `lpw read` asks for Touch ID once and prints the passwords
+in the order given, separated by a NUL byte. There is no separator after the
+last one. If any name does not exist, it fails with exit code 2 before asking
+for Touch ID, and prints nothing.
+
+```sh
+{ IFS= read -r -d '' DB_PASS; IFS= read -r -d '' API_KEY; } < <(lpw read db api)
+```
+
+Use `-s` to choose another separator, such as `lpw read -s , db api`. If one of
+the passwords contains the separator, `lpw read` fails with exit code 64 and
+prints nothing, so the output can always be split back apart. Put `--` before
+a name that starts with a dash.
 
 Items are generic passwords in the data protection keychain, keyed on the item
 name as the service and your short user name as the account. Each one carries a

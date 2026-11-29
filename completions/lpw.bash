@@ -62,7 +62,22 @@ _lpw()
     fi
 
     case $command in
-        read|view|del)
+        read)
+            case ${COMP_WORDS[COMP_CWORD-1]} in
+                -s|--separator) return ;;
+            esac
+            case $cur in
+                -*)
+                    COMPREPLY=( $(compgen -W "-s --separator --" -- "$cur") )
+                    ;;
+                *)
+                    _lpw_names "$1" "$cur"
+                    declare -F __ltrim_colon_completions >/dev/null &&
+                        __ltrim_colon_completions "$cur"
+                    ;;
+            esac
+            ;;
+        view|del)
             if [ "$COMP_CWORD" -eq 2 ]; then
                 _lpw_names "$1" "$cur"
                 declare -F __ltrim_colon_completions >/dev/null &&

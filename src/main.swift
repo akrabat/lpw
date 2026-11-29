@@ -5,7 +5,7 @@ import Security
 let programName = "lpw"
 // The Makefile reads this line to fill in the bundle's version, so the two
 // cannot drift. Keep the format `let version = "x.y.z"`.
-let version = "1.0.0"
+let version = "1.1.0"
 let account = NSUserName()
 
 let exitError: Int32 = 1
@@ -14,14 +14,18 @@ let exitCancelled: Int32 = 3
 let exitUsage: Int32 = 64
 
 let usageText = """
-Usage: \(programName) add <item name>    Prompt for a password and store it
-       \(programName) read <item name>   Print the stored password
-       \(programName) view <item name>   Show the item's details
-       \(programName) del <item name>    Delete the stored password
-       \(programName) list               List the stored item names
-       \(programName) export             Write every password to stdout
-       \(programName) import [-f]        Read an export from stdin
-       \(programName) version            Print the version
+Usage: \(programName) add <item name>                  Prompt for a password and store it
+       \(programName) read [-s sep] <item name>...  Print the stored passwords
+       \(programName) view <item name>                 Show the item's details
+       \(programName) del <item name>                  Delete the stored password
+       \(programName) list                             List the stored item names
+       \(programName) export                           Write every password to stdout
+       \(programName) import [-f]                      Read an export from stdin
+       \(programName) version                          Print the version
+
+Given several names, read asks for Touch ID once and prints the passwords in
+order, separated by a NUL byte. Use -s to choose another separator, and -- to
+end the options before a name that starts with a dash.
 
 Passwords live in the data protection keychain under the account "\(account)".
 Each item carries a Touch ID access control, so macOS itself demands Touch ID,
@@ -204,13 +208,11 @@ func addItem(_ name: String) {
     recordAdded(name)
 }
 
-func readItem(_ name: String) {
+// Returns nil when there is no such item.
+func fetchPassword(_ name: String, using context: LAContext) -> Data? {
     var query = itemQuery(name)
     query[kSecReturnData as String] = true
     query[kSecMatchLimit as String] = kSecMatchLimitOne
-
-    let context = LAContext()
-    context.localizedReason = "read the password for '\(name)' from your keychain"
     query[kSecUseAuthenticationContext as String] = context
 
     var result: CFTypeRef?
@@ -218,20 +220,63 @@ func readItem(_ name: String) {
 
     switch status {
     case errSecSuccess:
-        guard let data = result as? Data else { fail("unexpected keychain payload") }
-        FileHandle.standardOutput.write(data)
-        // A newline is for a human reading the terminal. Redirected output
-        // stays byte for byte what was stored.
-        if isatty(STDOUT_FILENO) == 1 {
-            emit("\n", to: FileHandle.standardOutput)
-        }
+        guard let data = result as? Data else { fail("'\(name)' does not hold data") }
+        return data
     case errSecItemNotFound:
-        fail("no password found for '\(name)'", exitNotFound)
+        return nil
     case errSecUserCanceled:
         fail("cancelled", exitCancelled)
     default:
         fail("could not read '\(name)': \(describe(status))")
     }
+}
+
+func writePasswords(_ passwords: [Data], separatedBy separator: Data) {
+    var output = Data()
+    for (index, password) in passwords.enumerated() {
+        if index > 0 { output.append(separator) }
+        output.append(password)
+    }
+    FileHandle.standardOutput.write(output)
+    // A newline is for a human reading the terminal. Redirected output
+    // stays byte for byte what was stored.
+    if isatty(STDOUT_FILENO) == 1 {
+        emit("\n", to: FileHandle.standardOutput)
+    }
+}
+
+func readItem(_ name: String) {
+    let context = LAContext()
+    context.localizedReason = "read the password for '\(name)' from your keychain"
+
+    guard let password = fetchPassword(name, using: context) else {
+        fail("no password found for '\(name)'", exitNotFound)
+    }
+    writePasswords([password], separatedBy: Data())
+}
+
+func readItems(_ names: [String], separatedBy separator: Data) {
+    for name in names where !itemExists(name) {
+        fail("no password found for '\(name)'", exitNotFound)
+    }
+
+    // One authentication covers every read below. See exportItems().
+    let context = LAContext()
+    context.touchIDAuthenticationAllowableReuseDuration =
+        LATouchIDAuthenticationMaximumAllowableReuseDuration
+    authenticate(reason: "read \(count(names.count)) from your keychain", using: context)
+
+    let passwords = names.map { name in
+        guard let password = fetchPassword(name, using: context) else {
+            fail("no password found for '\(name)'", exitNotFound)
+        }
+        guard password.range(of: separator) == nil else {
+            fail("the password for '\(name)' contains the separator. Choose another with -s",
+                exitUsage)
+        }
+        return password
+    }
+    writePasswords(passwords, separatedBy: separator)
 }
 
 // Details of an item, none of which is secret. It still needs a Touch ID check:
@@ -485,25 +530,12 @@ func exportItems() {
 
     var entries: [Archive.Entry] = []
     for name in names {
-        var query = itemQuery(name)
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        query[kSecUseAuthenticationContext as String] = context
-
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        switch status {
-        case errSecSuccess:
-            guard let data = result as? Data else { fail("'\(name)' does not hold data") }
-            entries.append(Archive.Entry(name: name, data: data.base64EncodedString()))
-        case errSecItemNotFound:
+        guard let data = fetchPassword(name, using: context) else {
             emit("\(programName): warning: '\(name)' is in the index but not in the "
                 + "keychain, skipping\n", to: FileHandle.standardError)
-        case errSecUserCanceled:
-            fail("cancelled", exitCancelled)
-        default:
-            fail("could not read '\(name)': \(describe(status))")
+            continue
         }
+        entries.append(Archive.Entry(name: name, data: data.base64EncodedString()))
     }
 
     guard !entries.isEmpty else { fail("nothing could be read") }
@@ -608,22 +640,54 @@ guard let command = arguments.first else {
     exit(exitUsage)
 }
 
-switch command {
-case "add", "read", "view", "del":
-    guard arguments.count == 2 else {
-        fail("\(command) needs exactly one item name", exitUsage)
-    }
-    let name = arguments[1]
+func validatedName(_ name: String) -> String {
     guard !name.isEmpty else { fail("item name cannot be empty", exitUsage) }
     guard name != indexService else {
         fail("'\(indexService)' is reserved for \(programName)'s own use", exitUsage)
     }
+    return name
+}
+
+switch command {
+case "add", "view", "del":
+    guard arguments.count == 2 else {
+        fail("\(command) needs exactly one item name", exitUsage)
+    }
+    let name = validatedName(arguments[1])
 
     switch command {
     case "add": addItem(name)
-    case "read": readItem(name)
     case "view": viewItem(name)
     default: deleteItem(name)
+    }
+case "read":
+    var separator = Data([0])
+    var names: [String] = []
+    var remaining = arguments.dropFirst()
+    var optionsEnded = false
+    while let argument = remaining.popFirst() {
+        if optionsEnded || !argument.hasPrefix("-") {
+            names.append(validatedName(argument))
+            continue
+        }
+        switch argument {
+        case "--":
+            optionsEnded = true
+        case "-s", "--separator":
+            guard let value = remaining.popFirst() else {
+                fail("\(argument) needs a separator", exitUsage)
+            }
+            guard !value.isEmpty else { fail("the separator cannot be empty", exitUsage) }
+            separator = Data(value.utf8)
+        default:
+            fail("unknown option '\(argument)'", exitUsage)
+        }
+    }
+
+    switch names.count {
+    case 0: fail("read needs at least one item name", exitUsage)
+    case 1: readItem(names[0])
+    default: readItems(names, separatedBy: separator)
     }
 case "list":
     guard arguments.count == 1 else { fail("list takes no arguments", exitUsage) }
